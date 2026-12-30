@@ -1,0 +1,112 @@
+{
+  "environment": "production",
+  "generatedAt": "2026-12-30T07:05:00Z",
+  "services": [
+    {
+      "name": "api-gateway",
+      "image": "ghcr.io/acme/api-gateway",
+      "imageTag": "2.13.1",
+      "runtime": {
+        "language": "node",
+        "version": "18.20.4"
+      },
+      "env": {
+        "LOG_LEVEL": "info",
+        "REQUEST_TIMEOUT_MS": "5000",
+        "INTERNAL_AUTH_TOKEN": "tok_placeholder_prod_9930"
+      },
+      "featureFlags": {
+        "newRateLimiter": false,
+        "strictSchemaValidation": true
+      },
+      "dependencies": {
+        "express": "4.21.1",
+        "pino": "9.5.0"
+      },
+      "resources": {
+        "cpuLimit": "2000m",
+        "memoryLimit": "2Gi",
+        "replicas": 6
+      }
+    },
+    {
+      "name": "payments-service",
+      "image": "ghcr.io/acme/payments-service",
+      "imageTag": "1.9.3",
+      "runtime": {
+        "language": "node",
+        "version": "20.18.0"
+      },
+      "env": {
+        "LOG_LEVEL": "warn",
+        "MAX_RETRY_ATTEMPTS": "5",
+        "STRIPE_API_KEY": "sk_placeholder_prod_0042",
+        "DB_PASSWORD": "pw_placeholder_prod_8822",
+        "WEBHOOK_SIGNING_KEY": "wh_placeholder_prod_5501"
+      },
+      "featureFlags": {
+        "instantPayouts": false,
+        "idempotencyKeyEnforcement": true
+      },
+      "dependencies": {
+        "stripe": "14.9.0",
+        "pg": "8.13.0"
+      },
+      "resources": {
+        "cpuLimit": "2000m",
+        "memoryLimit": "2Gi",
+        "replicas": 4
+      }
+    },
+    {
+      "name": "auth-service",
+      "image": "ghcr.io/acme/auth-service",
+      "imageTag": "3.4.2",
+      "runtime": {
+        "language": "go",
+        "version": "1.22.4"
+      },
+      "env": {
+        "LOG_LEVEL": "info",
+        "ISSUER_URL": "https://auth.prod.acme.internal",
+        "SESSION_SIGNING_KEY": "sig_placeholder_prod_5678"
+      },
+      "featureFlags": {
+        "passkeyLogin": false
+      },
+      "dependencies": {
+        "golang-jwt/jwt": "5.2.1",
+        "jackc/pgx": "5.7.1"
+      },
+      "resources": {
+        "cpuLimit": "1000m",
+        "memoryLimit": "1Gi",
+        "replicas": 4
+      }
+    },
+    {
+      "name": "audit-worker",
+      "image": "ghcr.io/acme/audit-worker",
+      "imageTag": "1.2.0",
+      "runtime": {
+        "language": "python",
+        "version": "3.12.7"
+      },
+      "env": {
+        "LOG_LEVEL": "info",
+        "BATCH_SIZE": "250"
+      },
+      "featureFlags": {
+        "archiveToColdStorage": true
+      },
+      "dependencies": {
+        "boto3": "1.35.36"
+      },
+      "resources": {
+        "cpuLimit": "500m",
+        "memoryLimit": "512Mi",
+        "replicas": 2
+      }
+    }
+  ]
+}
