@@ -1,0 +1,136 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway-config
+  namespace: production
+data:
+  LOG_LEVEL: warn
+  REQUEST_TIMEOUT_MS: "3000"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-gateway-secrets
+  namespace: production
+type: Opaque
+stringData:
+  INTERNAL_AUTH_TOKEN: "tok_fake_prod_placeholder_9930"
+  WEBHOOK_SIGNING_KEY: "wh_fake_prod_placeholder_5501"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: production
+  annotations:
+    drift-radar.io/runtime-language: node
+    drift-radar.io/runtime-version: 18.20.4
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+        - name: api-gateway
+          image: busybox:1.37.0
+          command: ["sleep", "3600"]
+          envFrom:
+            - configMapRef:
+                name: api-gateway-config
+            - secretRef:
+                name: api-gateway-secrets
+          env:
+            - name: DEPLOYMENT_TIER
+              value: production
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-config
+  namespace: production
+data:
+  MAX_RETRY_ATTEMPTS: "5"
+  CURRENCY_DEFAULT: USD
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: payments-secrets
+  namespace: production
+type: Opaque
+stringData:
+  STRIPE_API_KEY: "sk_fake_prod_placeholder_0042"
+  DB_PASSWORD: "pw_fake_prod_placeholder_8822"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-service
+  namespace: production
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: payments-service
+  template:
+    metadata:
+      labels:
+        app: payments-service
+    spec:
+      containers:
+        - name: payments-service
+          image: busybox:1.36.1
+          command: ["sleep", "3600"]
+          envFrom:
+            - configMapRef:
+                name: payments-config
+            - secretRef:
+                name: payments-secrets
+          resources:
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-worker
+  namespace: production
+  annotations:
+    drift-radar.io/runtime-language: python
+    drift-radar.io/runtime-version: 3.12.7
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: audit-worker
+  template:
+    metadata:
+      labels:
+        app: audit-worker
+    spec:
+      containers:
+        - name: audit-worker
+          image: busybox:1.37.0
+          command: ["sleep", "3600"]
+          env:
+            - name: BATCH_SIZE
+              value: "250"
+          resources:
+            limits:
+              cpu: "250m"
+              memory: "128Mi"

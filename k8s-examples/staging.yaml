@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: staging
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway-config
+  namespace: staging
+data:
+  LOG_LEVEL: debug
+  REQUEST_TIMEOUT_MS: "5000"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-gateway-secrets
+  namespace: staging
+type: Opaque
+stringData:
+  INTERNAL_AUTH_TOKEN: "tok_fake_staging_placeholder_4812"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: staging
+  annotations:
+    drift-radar.io/runtime-language: node
+    drift-radar.io/runtime-version: 20.18.0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+        - name: api-gateway
+          image: busybox:1.36.1
+          command: ["sleep", "3600"]
+          envFrom:
+            - configMapRef:
+                name: api-gateway-config
+            - secretRef:
+                name: api-gateway-secrets
+          env:
+            - name: DEPLOYMENT_TIER
+              value: staging
+          resources:
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-config
+  namespace: staging
+data:
+  MAX_RETRY_ATTEMPTS: "3"
+  CURRENCY_DEFAULT: USD
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: payments-secrets
+  namespace: staging
+type: Opaque
+stringData:
+  STRIPE_API_KEY: "sk_fake_staging_placeholder_0090"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments-service
+  namespace: staging
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: payments-service
+  template:
+    metadata:
+      labels:
+        app: payments-service
+    spec:
+      containers:
+        - name: payments-service
+          image: busybox:1.36.1
+          command: ["sleep", "3600"]
+          envFrom:
+            - configMapRef:
+                name: payments-config
+            - secretRef:
+                name: payments-secrets
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
