@@ -3,7 +3,18 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { Command } from 'commander';
 import { diffEnvironments, shouldFailReport } from './diff.js';
-import { collectKubernetesEnvironment } from './k8s/index.js';
+import {
+  collectKubernetesEnvironment,
+  type DependencyProvider,
+  type FeatureFlagProvider,
+} from './k8s/index.js';
+import {
+  JsonFileFlagProvider,
+  LaunchDarklyFlagProvider,
+  ManifestDependencyProvider,
+  UnleashFlagProvider,
+  type FlagProviderKind,
+} from './providers/index.js';
 import { formatJsonReport, formatTerminalReport } from './report.js';
 import type {
   EnvironmentConfig,
@@ -169,6 +180,93 @@ function parseFailOn(value: string): Severity {
   );
 }
 
+const VALID_FLAG_PROVIDERS: readonly FlagProviderKind[] = [
+  'launchdarkly',
+  'unleash',
+  'file',
+];
+
+function buildFlagProvider(opts: {
+  provider?: string;
+  file?: string;
+  project?: string;
+  url?: string;
+  apiKeyEnv?: string;
+}): FeatureFlagProvider | undefined {
+  if (opts.file) {
+    return new JsonFileFlagProvider(opts.file);
+  }
+  if (!opts.provider) {
+    return undefined;
+  }
+
+  const kind = opts.provider.trim().toLowerCase();
+  if (!(VALID_FLAG_PROVIDERS as readonly string[]).includes(kind)) {
+    throw new Error(
+      `Invalid --flags-provider "${opts.provider}". Expected one of: ${VALID_FLAG_PROVIDERS.join(', ')}.`,
+    );
+  }
+
+  if (kind === 'file') {
+    throw new Error(
+      'When using --flags-provider file, specify --flags-file (for collect) or --staging-flags/--production-flags (for scan).',
+    );
+  }
+
+  const envName =
+    opts.apiKeyEnv ??
+    (kind === 'launchdarkly' ? 'LAUNCHDARKLY_API_KEY' : 'UNLEASH_API_TOKEN');
+  const apiKey = process.env[envName];
+  if (!apiKey) {
+    throw new Error(
+      `Environment variable "${envName}" is not set. Provide your ${kind} read-only token via env var (never as a CLI argument).`,
+    );
+  }
+
+  if (kind === 'launchdarkly') {
+    return new LaunchDarklyFlagProvider({
+      apiKey,
+      projectKey: opts.project ?? 'default',
+      baseUrl: opts.url,
+    });
+  }
+
+  if (!opts.url) {
+    throw new Error(
+      'Unleash provider requires --flags-url <baseUrl> (for example, https://unleash.example.com).',
+    );
+  }
+  return new UnleashFlagProvider({
+    baseUrl: opts.url,
+    apiToken: apiKey,
+    project: opts.project ?? 'default',
+  });
+}
+
+async function applyEnrichment(
+  config: EnvironmentConfig,
+  flagProvider: FeatureFlagProvider | undefined,
+  depProvider: DependencyProvider | undefined,
+): Promise<EnvironmentConfig> {
+  if (!flagProvider && !depProvider) {
+    return config;
+  }
+  for (const service of config.services) {
+    if (flagProvider) {
+      const flags = await flagProvider.getFlags(service.name, config.environment);
+      service.featureFlags = { ...service.featureFlags, ...flags };
+    }
+    if (depProvider) {
+      const deps = await depProvider.getDependencies(
+        service.name,
+        config.environment,
+      );
+      service.dependencies = { ...service.dependencies, ...deps };
+    }
+  }
+  return config;
+}
+
 interface ScanOptions {
   staging?: string;
   production?: string;
@@ -177,6 +275,14 @@ interface ScanOptions {
   stagingContext?: string;
   productionContext?: string;
   kubeconfig?: string;
+  flagsProvider?: string;
+  stagingFlags?: string;
+  productionFlags?: string;
+  flagsProject?: string;
+  flagsUrl?: string;
+  flagsApiKeyEnv?: string;
+  stagingDepsDir?: string;
+  productionDepsDir?: string;
   json: boolean;
   out?: string;
   failOn: string;
@@ -187,6 +293,12 @@ interface CollectOptions {
   environment?: string;
   context?: string;
   kubeconfig?: string;
+  flagsProvider?: string;
+  flagsFile?: string;
+  flagsProject?: string;
+  flagsUrl?: string;
+  flagsApiKeyEnv?: string;
+  depsDir?: string;
   out?: string;
 }
 
@@ -211,14 +323,42 @@ program
   )
   .option('--context <ctx>', 'Optional kubeconfig context name')
   .option('--kubeconfig <path>', 'Optional explicit kubeconfig file path')
+  .option(
+    '--flags-provider <kind>',
+    'Optional feature-flag provider (launchdarkly|unleash|file)',
+  )
+  .option('--flags-file <path>', 'JSON file with feature flags for this environment')
+  .option('--flags-project <key>', 'LaunchDarkly/Unleash project key', 'default')
+  .option('--flags-url <url>', 'Unleash base URL or LaunchDarkly API base override')
+  .option(
+    '--flags-api-key-env <var>',
+    'Env var holding the read-only feature-flag API token',
+  )
+  .option(
+    '--deps-dir <path>',
+    'Directory containing dependency manifests (package-lock.json, package.json, go.mod, requirements.txt)',
+  )
   .option('--out <path>', 'Write JSON snapshot to a file instead of stdout only')
   .action(async (options: CollectOptions) => {
     try {
+      const flagProvider = buildFlagProvider({
+        provider: options.flagsProvider,
+        file: options.flagsFile,
+        project: options.flagsProject,
+        url: options.flagsUrl,
+        apiKeyEnv: options.flagsApiKeyEnv,
+      });
+      const depProvider = options.depsDir
+        ? new ManifestDependencyProvider(options.depsDir)
+        : undefined;
+
       const snapshot = await collectKubernetesEnvironment({
         namespace: options.namespace,
         environment: options.environment,
         context: options.context,
         kubeconfigPath: options.kubeconfig,
+        featureFlagProvider: flagProvider,
+        dependencyProvider: depProvider,
         onWarning: (msg) => {
           process.stderr.write(`Warning: ${msg}\n`);
         },
@@ -257,6 +397,23 @@ program
     'Optional kubeconfig context for production',
   )
   .option('--kubeconfig <path>', 'Optional explicit kubeconfig file path')
+  .option(
+    '--flags-provider <kind>',
+    'Optional feature-flag provider (launchdarkly|unleash|file)',
+  )
+  .option('--staging-flags <path>', 'Staging feature-flag JSON file')
+  .option('--production-flags <path>', 'Production feature-flag JSON file')
+  .option('--flags-project <key>', 'LaunchDarkly/Unleash project key', 'default')
+  .option('--flags-url <url>', 'Unleash base URL or LaunchDarkly API base override')
+  .option(
+    '--flags-api-key-env <var>',
+    'Env var holding the read-only feature-flag API token',
+  )
+  .option('--staging-deps-dir <path>', 'Staging dependency manifests directory')
+  .option(
+    '--production-deps-dir <path>',
+    'Production dependency manifests directory',
+  )
   .option('--json', 'Output machine-readable JSON instead of text', false)
   .option('--out <path>', 'Also write the report to a file (ANSI-free for text)')
   .option(
@@ -276,6 +433,27 @@ program
         );
       }
 
+      const stagingFlags = buildFlagProvider({
+        provider: options.flagsProvider,
+        file: options.stagingFlags,
+        project: options.flagsProject,
+        url: options.flagsUrl,
+        apiKeyEnv: options.flagsApiKeyEnv,
+      });
+      const productionFlags = buildFlagProvider({
+        provider: options.flagsProvider,
+        file: options.productionFlags,
+        project: options.flagsProject,
+        url: options.flagsUrl,
+        apiKeyEnv: options.flagsApiKeyEnv,
+      });
+      const stagingDeps = options.stagingDepsDir
+        ? new ManifestDependencyProvider(options.stagingDepsDir)
+        : undefined;
+      const productionDeps = options.productionDepsDir
+        ? new ManifestDependencyProvider(options.productionDepsDir)
+        : undefined;
+
       let staging: EnvironmentConfig;
       let production: EnvironmentConfig;
 
@@ -294,6 +472,8 @@ program
             environment: options.stagingNs,
             context: options.stagingContext,
             kubeconfigPath: options.kubeconfig,
+            featureFlagProvider: stagingFlags,
+            dependencyProvider: stagingDeps,
             onWarning: warn,
           }),
           collectKubernetesEnvironment({
@@ -301,13 +481,19 @@ program
             environment: options.productionNs,
             context: options.productionContext,
             kubeconfigPath: options.kubeconfig,
+            featureFlagProvider: productionFlags,
+            dependencyProvider: productionDeps,
             onWarning: warn,
           }),
         ]);
       } else if (options.staging && options.production) {
-        [staging, production] = await Promise.all([
+        const [rawStaging, rawProduction] = await Promise.all([
           loadConfig(options.staging),
           loadConfig(options.production),
+        ]);
+        [staging, production] = await Promise.all([
+          applyEnrichment(rawStaging, stagingFlags, stagingDeps),
+          applyEnrichment(rawProduction, productionFlags, productionDeps),
         ]);
       } else {
         throw new Error(

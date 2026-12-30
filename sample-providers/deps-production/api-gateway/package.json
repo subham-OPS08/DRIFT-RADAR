@@ -1,0 +1,7 @@
+{
+  "name": "api-gateway",
+  "dependencies": {
+    "express": "^4.19.2",
+    "pino": "^9.4.0"
+  }
+}

@@ -224,6 +224,35 @@ Summary: 15 findings (4 high, 5 medium, 6 low)
 
 *(Note: when `staging` and `production` contain literal secrets inside `Deployment.env` or `ConfigMap` data, treat `driftradar collect --out` JSON snapshots as sensitive artifacts and do not commit them to Git. Kubernetes `Secret` resource values are never stored in snapshots.)*
 
+## Feature-Flag & Dependency Providers
+
+Drift Radar's core diff engine stays pure while optional, zero-extra-dependency providers enrich `featureFlags` and `dependencies` (for both live Kubernetes scans and JSON snapshots):
+
+- **Feature flags (`src/providers/feature-flags.ts`)**:
+  - `launchdarkly`: reads LaunchDarkly REST API v2 (`/api/v2/flags/{projectKey}?env={env}`) using a read-only token from `LAUNCHDARKLY_API_KEY` (or `--flags-api-key-env`).
+  - `unleash`: reads Unleash Admin API (`/api/admin/projects/{project}/features`) using a token from `UNLEASH_API_TOKEN` (or `--flags-api-key-env`) and `--flags-url`.
+  - `file`: reads a local JSON file (per-service `{ "api-gateway": { "flag": true } }` or flat `{ "flag": true }`).
+- **Dependency manifests (`src/providers/dependencies.ts`)**:
+  - Automatically parses `package-lock.json` (preferred, direct deps only), `package.json`, `go.mod` (skips `// indirect`), and `requirements.txt` (skips comments, flags, and environment markers).
+
+Tokens are **always** read from environment variables — never passed on the command line or included in error messages.
+
+```bash
+# Live Kubernetes scan enriched with feature flags and npm/Go manifests
+node dist/cli.js scan \
+  --staging-ns staging --production-ns production \
+  --staging-flags sample-providers/flags-staging.json \
+  --production-flags sample-providers/flags-production.json \
+  --staging-deps-dir sample-providers/deps-staging \
+  --production-deps-dir sample-providers/deps-production
+
+# LaunchDarkly example (token read from env var)
+export LAUNCHDARKLY_API_KEY="api-..."
+node dist/cli.js scan \
+  --staging-ns staging --production-ns production \
+  --flags-provider launchdarkly --flags-project my-app
+```
+
 ## GitHub Actions CI Integration
 
 Drop this workflow into `.github/workflows/drift-radar.yml` to scan every pull request, post or update a summary comment, and fail the check when `high`-severity drift is detected:
@@ -325,6 +354,13 @@ src/
     mapper.ts     # Pure K8s resource -> EnvironmentConfig mapper (zero I/O)
     collector.ts  # @kubernetes/client-node read-only adapter & error classifier
     index.ts      # Public barrel exports
+  providers/
+    feature-flags.ts  # LaunchDarkly, Unleash, and local JSON flag providers (built-in fetch)
+    dependencies.ts   # package-lock.json, package.json, go.mod, requirements.txt parsers
+    index.ts          # Public barrel exports
+sample-providers/
+  flags-staging.json / flags-production.json
+  deps-staging/ / deps-production/
 k8s-examples/
   staging.yaml    # Sample staging namespace manifests
   production.yaml # Sample production namespace manifests
@@ -332,13 +368,14 @@ RBAC.md           # Exact least-privilege Role/ClusterRole YAML & justifications
 test/
   drift-radar.test.ts
   k8s-collector.test.ts
+  providers.test.ts
 ```
 
 ## Roadmap
 
 - [x] **Week 1–2 — Core CLI & Diff Engine**: `EnvironmentConfig` schema, secret redaction across all outputs, dependency-free semver comparator, pure diff engine, colorized terminal reporter, JSON/`--out`/`--fail-on` CLI gating, sample snapshots, unit tests, and GitHub Actions workflow.
 - [x] **Week 3–4 — Read-Only Kubernetes Collector**: live collector (`src/k8s/`) using `@kubernetes/client-node` with least-privilege RBAC (`RBAC.md`), `driftradar collect`, live `driftradar scan --staging-ns / --production-ns` (single- and multi-cluster), `k8s-examples/` manifests, unit tests, and end-to-end validation against Docker Desktop Kubernetes — **zero changes** to `src/diff.ts`.
-- [ ] **Later — Third-Party Integrations**: optional feature-flag collectors (LaunchDarkly, Unleash) and dependency manifest parsers (npm, Go modules, Python lockfiles) plugging into the same data contract.
+- [x] **Phase 3 — Third-Party Integrations**: pluggable LaunchDarkly, Unleash, and JSON file feature-flag providers plus `package-lock.json`, `package.json`, `go.mod`, and `requirements.txt` dependency manifest parsers (`src/providers/`) — zero new runtime dependencies and **zero changes** to `src/diff.ts`.
 #    D R I F T - R A D A R 
  
  

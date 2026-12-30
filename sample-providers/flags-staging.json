@@ -1,0 +1,10 @@
+{
+  "api-gateway": {
+    "newRateLimiter": true,
+    "strictSchemaValidation": true
+  },
+  "payments-service": {
+    "instantPayouts": true,
+    "idempotencyKeyEnforcement": true
+  }
+}
